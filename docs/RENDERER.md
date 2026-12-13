@@ -180,6 +180,8 @@ Build `render.mojo` with `-DCPU=1`: the host build runs `frame()`'s passes in lo
 
 The renderer draws mesh geoms only (the `meshes()` tables); primitive geoms (capsules, spheres, boxes) export no parts and are invisible. Author render bodies as meshes (the social worm is 26 STL tube segments; recipe in `.work/social/worm_gen.py` + `make.py`).
 
+Ground texture (`-DTEX=1`, 2026-12-13): with `TEX_BIN` pointing at a float32 RGB tileable texture (512 x 512, row-major), the ground colour is sampled from the texture (bilinear, wrapped, 4 px per mm, appended to the part table at `TEX0`; plain layout only, asserts LIVING off) instead of the grey checker — the checker's hard contrast moirés badly in motion. The gate (`render_cpu`) generates its own tileable soil texture and builds both paths with `-DTEX=1`. A factory texture (e.g. the ComfyUI `texgen.py` seamless pipeline in street-sim) drops in by converting its albedo PNG to this float32 RGB layout; the shipped social texture is procedural wrapped-lattice fbm (`.work/social/floor_tex.py`, seam ratio 0.22).
+
 ## Not in scope
 
 Textures and the fly's own compound-eye view. Walking needs S3 (actuators and adhesion); until then the renderer shows the passive

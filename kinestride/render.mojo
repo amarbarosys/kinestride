@@ -95,6 +95,9 @@ comptime TERRAIN = get_defined_int["TERRAIN", 0]()  # 1: the ground is world.moj
 comptime CITY = get_defined_int["CITY", 0]()  # 1: the ground is city.mojo's endless city, 1 unit = 1 m (cam[16:20]: seed, origin cell x y, far m)
 comptime LIVING = get_defined_int["LIVING", 0]()  # 1: the ground is living.mojo's baked torus (world.bin after the parts in pf; cam[16:32] the sky)
 comptime LWF = 8 if LIVING else 0  # world floats the layout covers: the header only. The table is as long as world.bin, read through T = pf + LWO
+comptime TEX = get_defined_int["TEX", 0]() == 1  # 1: ground colour from the TEX_BIN texture (float32 RGB tileable appended to pf at TEX0), not the checker
+comptime TEXN = get_defined_int["TEXN", 512]()
+comptime TEX0 = LWO + LWF  # first texture float in pf (plain layout only: main asserts TEX off with LIVING)
 comptime BIRD0 = PFS * NPART  # where the gull outline starts in pf
 comptime LIVING_FAR = get_defined_int["LIVING_FAR", 125]()  # view distance in cells per 128 of the world's N (125 x 20 m = 2.5 km at N 128, private note SCALE)
 comptime CITY_DEPTH = get_defined_int["CITY_DEPTH", 0]()  # 1 (gate): each pixel's city hit distance in m as float32 bits, 1e30 on none
@@ -940,7 +943,7 @@ def sample(sm: TVIS, pi: TPI, pf: TPF, rv: TRV, rt: TRT, rp: TRP, pose: TPOSE, c
             var hg = height_grad(hit[0], hit[1], terrain(cam))
             n = V3(-hg[1], -hg[2], 1, 0) / sqrt(hg[1] * hg[1] + hg[2] * hg[2] + 1)
         var check = (Int(hit[0] + 1e4) + Int(hit[1] + 1e4)) % 2
-        var base = soil(hit[0], hit[1]) if SOIL else V3(0.55, 0.57, 0.6, 0) * (Float32(0.8) if check == 0 else Float32(1.0))
+        var base = soil(hit[0], hit[1]) if SOIL else (texsample(pf, hit[0], hit[1]) if TEX else V3(0.55, 0.57, 0.6, 0) * (Float32(0.8) if check == 0 else Float32(1.0)))
         var sh = Float32(1)
         comptime if SHADOW == 2:
             sh = shadow_map(sm, cam, hit, EMPTY, dot(n, sun(cam)))
@@ -958,6 +961,33 @@ def sample(sm: TVIS, pi: TPI, pf: TPF, rv: TRV, rt: TRT, rp: TRP, pose: TPOSE, c
 
 
 comptime SHT = ((HW + 15) // 16) * ((HH + 15) // 16) * 256  # LIVING shade: threads for the quads' marching pixels, whole 16 x 16 tiles
+
+
+@always_inline
+def texsample(pf: TPF, x: Float32, y: Float32) -> V3:
+    """Ground texture at world (x, y): one tile per TEXN/4 mm (4 px per mm at the default 512), bilinear, wrapped.
+    Texels are pf floats at TEX0 (RGB interleaved row-major); xy offset by 1e4 keeps indices positive in scene range."""
+    var u = x * 4.0 + 10000.0
+    var v = y * 4.0 + 10000.0
+    var iu = Int(floor(u))
+    var iv = Int(floor(v))
+    var fx = u - Float32(iu)
+    var fy = v - Float32(iv)
+    var x0 = iu % TEXN
+    var y0 = iv % TEXN
+    var x1 = (x0 + 1) % TEXN
+    var y1 = (y0 + 1) % TEXN
+    var p00 = pf.ptr.unsafe_offset(TEX0 + (y0 * TEXN + x0) * 3)
+    var p10 = pf.ptr.unsafe_offset(TEX0 + (y0 * TEXN + x1) * 3)
+    var p01 = pf.ptr.unsafe_offset(TEX0 + (y1 * TEXN + x0) * 3)
+    var p11 = pf.ptr.unsafe_offset(TEX0 + (y1 * TEXN + x1) * 3)
+    var c00 = V3(p00[0], p00.unsafe_offset(1)[], p00.unsafe_offset(2)[], 0)
+    var c10 = V3(p10[0], p10.unsafe_offset(1)[], p10.unsafe_offset(2)[], 0)
+    var c01 = V3(p01[0], p01.unsafe_offset(1)[], p01.unsafe_offset(2)[], 0)
+    var c11 = V3(p11[0], p11.unsafe_offset(1)[], p11.unsafe_offset(2)[], 0)
+    var top = c00 * (1 - fx) + c10 * fx
+    var bot = c01 * (1 - fx) + c11 * fx
+    return top * (1 - fy) + bot * fy
 
 
 def shade_px(i: Int, vis: TVIS, sm: TVIS, img: TIMG, low: TLOW, pi: TPI, pf: TPF, rv: TRV, rt: TRT, rp: TRP, pose: TPOSE, cam: TCAM):
@@ -1363,6 +1393,8 @@ def main_cpu(rdir: String, poses: String, outp: String, frames: Int, mut camh: L
     comptime if LIVING:
         pf_h += List[UInt8](length=4 * BLK, fill=0)
         pf_h += open(String(getenv("LIVING_BIN")), "r").read_bytes()
+    comptime if TEX:
+        pf_h += open(String(getenv("TEX_BIN")), "r").read_bytes()
     var rv_h = load(rdir + "rv.bin", 2 * RVI * NRV)
     var rt_h = load(rdir + "rt.bin", 2 * NRT)
     var rp_h = load(rdir + "rp.bin", NTRI)
@@ -1540,6 +1572,7 @@ def main() raises:
     comptime if CITY:  # seed, origin cell x y, far m (default 1 0 0 1500)
         for k in range(4):
             camh[16 + k] = Float32(atof(String(a[13 + k]))) if len(a) > 16 else (Float32(1500) if k == 3 else Float32(1 if k == 0 else 0))
+    comptime assert not TEX or LIVING == 0, "TEX_BIN texture needs the plain pf layout (not LIVING)"
     comptime if CPU:
         main_cpu(rdir, String(a[2]), String(a[3]), frames, camh)
         return
@@ -1552,6 +1585,8 @@ def main() raises:
     comptime if LIVING:  # the world table rides behind the parts (LWO); path from LIVING_BIN
         pf_h += List[UInt8](length=4 * BLK, fill=0)  # no flock in this tool
         pf_h += open(String(getenv("LIVING_BIN")), "r").read_bytes()
+    comptime if TEX:
+        pf_h += open(String(getenv("TEX_BIN")), "r").read_bytes()
     var rv_h = load(rdir + "rv.bin", 2 * RVI * NRV)
     var rt_h = load(rdir + "rt.bin", 2 * NRT)
     var rp_h = load(rdir + "rp.bin", NTRI)

@@ -83,7 +83,9 @@ Euler, then collision, constraint, solver, then actuators.
 - **CPU render fallback.** `render.mojo -DCPU=1` runs the full frame pipeline on the host (no device): same
   files in/out, frames byte-equivalent to the GPU build up to FP edge ties (gate `check.sh render_cpu`, bar
   0.1% differing pixels). Use it when the GPU is held by another job. The renderer draws mesh geoms only —
-  primitive geoms (capsules/spheres) export no parts and are invisible; author render bodies as meshes.
+  primitive geoms (capsules/spheres) export no parts and are invisible; author render bodies as meshes. Ground:
+  `-DTEX=1` + `TEX_BIN` (float32 RGB tileable) replaces the grey checker (which moires in motion) with a sampled
+  texture in shade; the gate builds both paths with TEX on its own generated texture.
 
 ## GPU and gates
 
