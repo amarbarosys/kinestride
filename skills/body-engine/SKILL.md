@@ -80,6 +80,10 @@ Euler, then collision, constraint, solver, then actuators.
   regenerate states deliberately when the MuJoCo version changes. A changed bench time after a MuJoCo upgrade
   is states drift until a same-states bisect proves otherwise.
 - **Correctness before speed.** A speed number from a build that has not passed `check.sh` is not reported.
+- **CPU render fallback.** `render.mojo -DCPU=1` runs the full frame pipeline on the host (no device): same
+  files in/out, frames byte-equivalent to the GPU build up to FP edge ties (gate `check.sh render_cpu`, bar
+  0.1% differing pixels). Use it when the GPU is held by another job. The renderer draws mesh geoms only —
+  primitive geoms (capsules/spheres) export no parts and are invisible; author render bodies as meshes.
 
 ## GPU and gates
 

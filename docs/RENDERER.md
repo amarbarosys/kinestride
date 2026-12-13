@@ -174,6 +174,12 @@ brighter than at rest, background unchanged; writes rest | lit | all-lit as PPM)
 
 The method for a new animal (layout export, the brain worker's activity tap, groups, checks): skill `brain-view`.
 
+## CPU path (`-DCPU=1`, 2026-12-13)
+
+Build `render.mojo` with `-DCPU=1`: the host build runs `frame()`'s passes in loops (`fill_cpu`, `raster_px`, the `shade_px` loop, `upscale_px`) — same files in, same `.ppm`/`.rgba`/stream out, no device needed. Frames match the GPU build up to FP edge ties (depth ties flip on FMA contraction differences between targets): measured on the fly close-up, 155 of 2,073,600 pixels at 1920 x 1080 (0.007%), all on the silhouette. Gate: `check.sh render_cpu` (480 x 270, bar 0.1% differing pixels, measured 0.0123%; planted packed-key mutant caught at 8.9%). Host speed on the fly at 1080p: about 315 ms per frame. One known difference: odd `W`/`H` only — the GPU shade partition drops edge quad pixels that the CPU loop writes.
+
+The renderer draws mesh geoms only (the `meshes()` tables); primitive geoms (capsules, spheres, boxes) export no parts and are invisible. Author render bodies as meshes (the social worm is 26 STL tube segments; recipe in `.work/social/worm_gen.py` + `make.py`).
+
 ## Not in scope
 
 Textures and the fly's own compound-eye view. Walking needs S3 (actuators and adhesion); until then the renderer shows the passive
