@@ -193,3 +193,23 @@ Byte counters were not run (the counter recipe unbinds the iGPU, which drives a 
 **Union walk (2026-10-26): dead, reverted.** Walking every pair of a wave's union with lanes masked kept results
 byte-identical but ran 16-27 % slower at 65,536 (private note `UNION_WALK`). wavewait: memory wait unchanged, 56 % more
 instructions. Kernel today: 128 VGPRs, 0 scratch. The sorted-input gain (-9.3 %) stands; the lever is physical order.
+
+**Debug + optimisation round (2026-12-13, stage 7 fly, WAVE=0, today's bench states).** The 79.4 ms (2026-10-26) vs
+117-119 ms gap is not a regression: MuJoCo 3.9.0 was installed 2026-10-29, after the prereg run, so `standing()`
+rollout states changed (Newton mean iterations 3.98 -> 1.73, max 12; evals 10.23 -> 4.30). Bisect binaries at
+pre-CLIST (`5234636^`) and pre-`8ffaa5e` both measure 119 ms on today's states; device kernel time = wall (rocprof:
+119.4 ms/call, 128 VGPR, 0 scratch, 0 LDS, block 64). Phase split at 65,536 (ms): kinematics..constraints 17.2,
+Newton start + first Hessian 16.2, first gradient 1.5, Newton loop 57.9, noslip 21.9 (setup ~15.2 once, sweeps
+1.3 each; mi-copy nit=0/1/5), Euler 4.5. Iteration caps (nit=0): iter1 17.3, iter2 +10.0, iter3 +8.5, iters 4-12
++22.0. Rebuild path inside the loop (lowrank + hessian at cap 3, probe build) = 16.2 ms, almost all lowrank
+(loop hessian() calls 0.004/animal). Falsified arms, all at 65,536 on the same states, byte-identical where checked:
+STEPTOL_E7 10 -> 100 (stop 1e-6 -> 1e-5): iterations -10 %, time -2 % (114.9 ms) — not a lever. Animals sorted by
+iteration count: 160.9 ms (+37 %) — bench order (consecutive rollout states) is already memory-coherent; work
+divergence is not the loop's cost driver. Forcing full hessian() rebuilds instead of lowrank: 126.3 ms (rebuilds
+1.51/animal) — lowrank earns its 16 ms. BLOCK 128/256: 120.1/118.9 ms — no effect. WAVE=1: 33.9 ms at 1,024
+(-30 % vs WAVE=0 48.6) but 397 ms at 65,536 — the known regime split. Next candidates, unmeasured: noslip setup
+reusing w from hessian assembly (setup ~15 ms; w rows overlap partially), snapshot of initial OJAR at Newton start
+to skip noslip setup's jdot recompute. Also: `check.sh cone_hfield` PASS all (4 combos + mutant) at HEAD — the
+board item from 2026-10-12 is stale; the fly noslip-5 state that failed 2026-10-29 now passes (qacc 9.7e-05).
+Fly assets restored from flygym `simplified_max2000faces` meshes + `.work/af/body.xml` (assets.sh's fly-connectome
+source dir no longer exists; export counts identical: NHV 10795, NHE 74905, NH 905).
