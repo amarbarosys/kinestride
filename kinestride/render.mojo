@@ -33,7 +33,7 @@ from std.sys import argv, get_defined_int
 from std.time import perf_counter_ns
 from max.gpu import block_idx, block_dim, thread_idx
 from max.gpu.host import DeviceContext
-from layout import TileTensor, row_major
+from layout import TileTensor, TensorLayout, row_major
 from world import NP, PW, height_grad
 from city import city_hit
 from living import atan2_gpu, cell, lw_albedo, lw_aurora, lw_grass, lw_hit, lw_lit, lw_trail, rnd, sky_cam, trail_d
@@ -59,6 +59,14 @@ def _bits(n: Int) -> Int:
 comptime TB = _bits(NTRI)  # key = depth bits << 32 | animal << TB | triangle: the triangle field sized to the model
 comptime TB64 = UInt64(TB)
 comptime TMASK = UInt64((1 << TB) - 1)
+def _pow2(n: Int) -> Int:
+    var r = 1
+    for _ in range(n):
+        r *= 2
+    return r
+
+
+comptime POWTB = _pow2(TB)  # 2 to the TB (CPU key packing without shifts)
 comptime PFS = 21  # part floats: pos 3, quat 4, box offset 3, box scale 3, sphere centre 3, radius 1, rgba 4
 comptime GX = get_defined_int["GX", 1]()
 comptime BOX = Float32(get_defined_int["BOX_MM", 0]())  # > 0: the camera is inside a closed cube of this side (model.cube)  # grid columns when spacing > 0
@@ -90,6 +98,7 @@ comptime LWF = 8 if LIVING else 0  # world floats the layout covers: the header 
 comptime BIRD0 = PFS * NPART  # where the gull outline starts in pf
 comptime LIVING_FAR = get_defined_int["LIVING_FAR", 125]()  # view distance in cells per 128 of the world's N (125 x 20 m = 2.5 km at N 128, private note SCALE)
 comptime CITY_DEPTH = get_defined_int["CITY_DEPTH", 0]()  # 1 (gate): each pixel's city hit distance in m as float32 bits, 1e30 on none
+comptime CPU = get_defined_int["CPU", 0]() == 1  # host build (-DCPU=1): same passes per pixel/triangle in loops, byte-identical frames, no device
 comptime SHADOW = get_defined_int["SHADOW", 2]()  # 0 none, 1 a soft blob under each animal (crowds: no extra pass), 2 shadow map
 comptime AA = get_defined_int["AA", 1]()  # 1: silhouette pixels average 4 analytic sub-rays
 comptime GLASS = get_defined_int["GLASS", 1]()  # 1: see-through parts (alpha < 1: wings) in their own layer, blended over the scene
@@ -1150,10 +1159,7 @@ def resolve(sm: TVIS, a: UInt32, b: UInt32, c: UInt32, d: UInt32, cur: UInt32, x
     return out
 
 
-def upscale(vis: TVIS, sm: TVIS, img: TIMG, low: TLOW, cam: TCAM):
-    var i = Int(block_idx.x * block_dim.x + thread_idx.x)
-    if i >= W * H:
-        return
+def upscale_px(i: Int, vis: TVIS, sm: TVIS, img: TIMG, low: TLOW, cam: TCAM):
     comptime if LIVING:
         var x = i % W
         var y = i // W
@@ -1191,6 +1197,12 @@ def upscale(vis: TVIS, sm: TVIS, img: TIMG, low: TLOW, cam: TCAM):
         img[i] = post(img[i], cam, x, y)
 
 
+def upscale(vis: TVIS, sm: TVIS, img: TIMG, low: TLOW, cam: TCAM):
+    var i = Int(block_idx.x * block_dim.x + thread_idx.x)
+    if W * H - i > 0:
+        upscale_px(i, vis, sm, img, low, cam)
+
+
 def clear_sm(sm: TVIS, cam: TCAM):
     var i = Int(block_idx.x * block_dim.x + thread_idx.x)
     if i < NAUX:
@@ -1223,6 +1235,206 @@ comptime P_PRESENT = 11
 comptime P_FIFO = 12
 comptime NPROF = 16
 comptime PROF = get_defined_int["PROF", 0]()  # 1: frame() waits after every pass and adds its milliseconds to the caller's table
+
+
+def host[T: DType, L: TensorLayout](mut a: List[UInt8], layout: L) -> TileTensor[T, L, MutAnyOrigin]:
+    return TileTensor[T, L, MutAnyOrigin](ptr=a.unsafe_ptr().unsafe_bitcast[Scalar[T]]().unsafe_origin_cast[MutAnyOrigin](), layout=layout)
+
+
+@always_inline
+def fill_cpu(vis: TVIS, base: Int32, id: UInt64, sx: V3, sy: V3, sz: V3):
+    """fill() on the host: same edge functions and packed min, no atomic (one writer at a time)."""
+    var area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0])
+    if Float32(1e-12) > abs(area):
+        return
+    var x0 = max(Int(min(sx[0], min(sx[1], sx[2]))), 0)
+    var x1 = min(Int(max(sx[0], max(sx[1], sx[2]))) + 1, W - 1)
+    var y0 = max(Int(min(sy[0], min(sy[1], sy[2]))), 0)
+    var y1 = min(Int(max(sy[0], max(sy[1], sy[2]))) + 1, H - 1)
+    for y in range(y0, y1 + 1):
+        var py = Float32(y) + 0.5
+        for x in range(x0, x1 + 1):
+            var px = Float32(x) + 0.5
+            var w0 = ((sx[2] - sx[1]) * (py - sy[1]) - (sy[2] - sy[1]) * (px - sx[1])) / area
+            var w1 = ((sx[0] - sx[2]) * (py - sy[2]) - (sy[0] - sy[2]) * (px - sx[2])) / area
+            var w2 = 1 - w0 - w1
+            if Float32(0) > w0 or Float32(0) > w1 or Float32(0) > w2:
+                continue
+            var depth = 1 / (w0 * sz[0] + w1 * sz[1] + w2 * sz[2])
+            var key = UInt64(depth.to_bits()) * 4294967296 + id
+            var slot = Int(base) + y * W + x
+            if rebind[UInt64](vis[slot]) > key:
+                vis[slot] = key
+
+
+@always_inline
+def raster_px(f: Int, t: Int, c: Tuple[V3, V3, V3, V3, Float32], vis: TVIS, pi: TPI, pf: TPF, rv: TRV, rt: TRT, rp: TRP, pose: TPOSE, cam: TCAM, base: Int32, mode: Int32):
+    """raster()'s per-tri body on the host (camera basis c hoisted): world-part and alpha-mode skips, then fill_cpu."""
+    var p = Int(rp[t])
+    if f > 0 and pi[5 * p] == 0:
+        return
+    var alpha = rebind[Float32](pf[PFS * p + 20])
+    if (Float32(0.999) > alpha) != (mode == 1):
+        return
+    var sx = SIMD[DType.float32, 4](0)
+    var sy = SIMD[DType.float32, 4](0)
+    var sz = SIMD[DType.float32, 4](0)
+    for k in range(3):
+        var w = vertex(pi, pf, rv, rt, pose, cam, f, p, 3 * t + k)
+        if mode == 2:
+            w[2] = -w[2]
+        var d = w - c[0]
+        var z = dot(d, c[3])
+        if NEAR > z:
+            return
+        sx[k] = Float32(W) * 0.5 + c[4] * dot(d, c[1]) / z
+        sy[k] = Float32(H) * 0.5 - c[4] * dot(d, c[2]) / z
+        sz[k] = 1 / z
+    fill_cpu(vis, base, UInt64(f) * UInt64(POWTB) + UInt64(t), sx, sy, sz)
+
+
+@always_inline
+def raster_bird_px(k: Int, c: Tuple[V3, V3, V3, V3, Float32], vis: TVIS, pf: TPF, cam: TCAM, base: Int32):
+    """raster()'s LIVING flock branch on the host, one gull triangle."""
+    var sx = V3(0)
+    var sy = V3(0)
+    var sz = V3(0)
+    for j in range(3):
+        var w = bird_vertex(pf, cam, k // NTB, Int(pf[BIRD0 + 2 * BGP + 3 * (k % NTB) + j]))
+        var d = w - c[0]
+        var z = dot(d, c[3])
+        if NEAR > z:
+            return
+        sx[j] = Float32(W) * 0.5 + c[4] * dot(d, c[1]) / z
+        sy[j] = Float32(H) * 0.5 - c[4] * dot(d, c[2]) / z
+        sz[j] = 1 / z
+    fill_cpu(vis, base, BIRDF * UInt64(POWTB) + UInt64(k), sx, sy, sz)
+
+
+def frame_cpu(vis: TVIS, sm: TVIS, img: TIMG, low: TLOW, pi: TPI, pf: TPF, rv: TRV, rt: TRT, rp: TRP, pose: TPOSE, cam: TCAM, scam: TCAM):
+    """frame()'s passes on the host, same order: aux clear (+TAA roll), shadow map, view raster (+glass, mirror), shade, upscale."""
+    comptime if NAUX > 0:
+        for i in range(NAUX):
+            sm[i] = EMPTY
+        comptime if TAA:
+            var t = sm.ptr.unsafe_offset(OTL).bitcast[Float32]()
+            var d = V3(cam[0] - t[NCAM], cam[1] - t[NCAM + 1], cam[2] - t[NCAM + 2], 0)
+            var s = V3(cam[17] - t[NCAM + 17], cam[18] - t[NCAM + 18], cam[19] - t[NCAM + 19], 0)
+            var ok = Float32(25) > dot(d, d) and Float32(1e-4) > dot(s, s)
+            for k in range(NCAM):
+                t[k] = t[NCAM + k]
+                t[NCAM + k] = cam[k]
+            t[2 * NCAM] = t[2 * NCAM] + 1 if ok else Float32(0)
+            t[2 * NCAM + 1] = Float32(1) if ok else Float32(0)
+    comptime if SHADOW == 2:
+        suncam(cam, scam)
+        var cs = camera(scam)
+        for f in range(F):
+            for t in range(NTRI):
+                raster_px(f, t, cs, sm, pi, pf, rv, rt, rp, pose, scam, Int32(0), Int32(0))
+    for i in range(W * H):
+        vis[i] = EMPTY
+    var c = camera(cam)
+    for f in range(F):
+        for t in range(NTRI):
+            raster_px(f, t, c, vis, pi, pf, rv, rt, rp, pose, cam, Int32(0), Int32(0))
+    comptime if LIVING:
+        for k in range(NBIRD * NTB):
+            raster_bird_px(k, c, vis, pf, cam, Int32(0))
+    comptime if GLASS:
+        for f in range(F):
+            for t in range(NTRI):
+                raster_px(f, t, c, sm, pi, pf, rv, rt, rp, pose, cam, Int32(OGL), Int32(1))
+    comptime if REFLECT:
+        for f in range(F):
+            for t in range(NTRI):
+                raster_px(f, t, c, sm, pi, pf, rv, rt, rp, pose, cam, Int32(OMR), Int32(2))
+    for i in range(W * H):
+        shade_px(i, vis, sm, img, low, pi, pf, rv, rt, rp, pose, cam)
+    comptime if LIVING:
+        for i in range(W * H):
+            upscale_px(i, vis, sm, img, low, cam)
+
+
+def main_cpu(rdir: String, poses: String, outp: String, frames: Int, mut camh: List[Float32]) raises:
+    """-DCPU=1: main's run on the host (same files in, same .ppm/.rgba/stream out; frames byte-identical to the GPU build)."""
+    var pi_h = load(rdir + "rmi.bin", 20 * NPART)
+    var pf_h = load(rdir + "rmf.bin", 4 * PFS * NPART)
+    comptime if LIVING:
+        pf_h += List[UInt8](length=4 * BLK, fill=0)
+        pf_h += open(String(getenv("LIVING_BIN")), "r").read_bytes()
+    var rv_h = load(rdir + "rv.bin", 2 * RVI * NRV)
+    var rt_h = load(rdir + "rt.bin", 2 * NRT)
+    var rp_h = load(rdir + "rp.bin", NTRI)
+    var pose_h = load(poses, 4 * PROWS * F)
+    var vis_h = List[UInt8](length=8 * W * H, fill=0)
+    var sm_h = List[UInt8](length=8 * NSM, fill=0)
+    var img_h = List[UInt8](length=4 * W * H, fill=0)
+    var low_h = List[UInt8](length=4 * HW * HH, fill=0)
+    var scam_h = List[UInt8](length=4 * NCAM, fill=0)
+    var cam_h = List[UInt8](length=4 * NCAM, fill=0)
+    var tpi = host[DType.int32](pi_h, LPI)
+    var tpf = host[DType.float32](pf_h, LPF)
+    var trv = host[DType.int16](rv_h, LRV)
+    var trt = host[DType.uint16](rt_h, LRT)
+    var trp = host[DType.uint8](rp_h, LRP)
+    var tpose = host[DType.float32](pose_h, LPOSE)
+    var tcam = host[DType.float32](cam_h, LCAM)
+    var vis = host[DType.uint64](vis_h, LVIS)
+    var sm = host[DType.uint64](sm_h, LVIS)
+    var img = host[DType.uint32](img_h, LVIS)
+    var low = host[DType.uint32](low_h, LLOW)
+    var scam = host[DType.float32](scam_h, LCAM)
+    if outp == "-":
+        var tx = camh[3]
+        var ty = camh[4]
+        var rx = camh[0] - tx
+        var ry = camh[1] - ty
+        var fr = 0
+        while frames == 0 or frames - fr > 0:
+            var ang = Float32(fr) * 3.14159265 / 180
+            camh[0] = tx + rx * cos(ang) - ry * sin(ang)
+            camh[1] = ty + rx * sin(ang) + ry * cos(ang)
+            var cp = cam_h.unsafe_ptr().unsafe_bitcast[Float32]()
+            for k in range(NCAM):
+                cp[k] = camh[k]
+            frame_cpu(vis, sm, img, low, tpi, tpf, trv, trt, trp, tpose, tcam, scam)
+            var left = W * H * 4
+            var p = img_h.unsafe_ptr()
+            while left > 0:
+                var n = external_call["__write", Int](Int(1), p.bitcast[NoneType](), left)
+                if n > 0:
+                    p = p + n
+                    left -= n
+                else:
+                    return
+            fr += 1
+        return
+    var cp = cam_h.unsafe_ptr().unsafe_bitcast[Float32]()
+    for k in range(NCAM):
+        cp[k] = camh[k]
+    var t0 = perf_counter_ns()
+    for fr in range(frames + 1):
+        if fr == 1:
+            t0 = perf_counter_ns()
+        frame_cpu(vis, sm, img, low, tpi, tpf, trv, trt, trp, tpose, tcam, scam)
+    var ms = Float64(perf_counter_ns() - t0) / Float64(max(frames, 1)) / 1e6
+    if outp.endswith(".rgba"):
+        with open(outp, "w") as file:
+            file.write_bytes(Span(unsafe_ptr=img_h.unsafe_ptr(), length=W * H * 4))
+        print(F, "animals,", F * NTRI, "triangles,", W, "x", H, ":", ms, "ms per frame (clear, raster, shade, copy to host)")
+        return
+    var ppm = List[UInt8](capacity=W * H * 3)
+    var px = img_h.unsafe_ptr().unsafe_bitcast[UInt32]()
+    for i in range(W * H):
+        var v = px[i]
+        ppm.append(UInt8(v & 255))
+        ppm.append(UInt8((v >> 8) & 255))
+        ppm.append(UInt8((v >> 16) & 255))
+    with open(outp, "w") as file:
+        file.write("P6\n" + String(W) + " " + String(H) + "\n255\n")
+        file.write_bytes(Span(ppm))
+    print(F, "animals,", F * NTRI, "triangles,", W, "x", H, ":", ms, "ms per frame (clear, raster, shade, copy to host)")
 
 
 def lap(ctx: DeviceContext, pr: Int, k: Int) raises:
@@ -1328,6 +1540,9 @@ def main() raises:
     comptime if CITY:  # seed, origin cell x y, far m (default 1 0 0 1500)
         for k in range(4):
             camh[16 + k] = Float32(atof(String(a[13 + k]))) if len(a) > 16 else (Float32(1500) if k == 3 else Float32(1 if k == 0 else 0))
+    comptime if CPU:
+        main_cpu(rdir, String(a[2]), String(a[3]), frames, camh)
+        return
     # MAX pre-reserves most of the card per process by default (22.7 GB measured). Every buffer here is made
     # once, so no pool: VRAM is then exactly the buffers plus the HIP runtime (152 MB). A caller's setting wins.
     _ = external_call["setenv", Int32]("MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT".unsafe_ptr(), "0".unsafe_ptr(), Int32(0))

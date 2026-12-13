@@ -441,6 +441,14 @@ if [ "$stage" = view ]; then  # viewer.mojo + view.mojo (the live loop with no b
   [ $fail -eq 0 ] || { echo "FAIL $fail view checks"; exit 1; }
   echo "PASS all view checks"; exit 0
 fi
+if [ "$stage" = render_cpu ]; then  # render.mojo -DCPU=1 host path vs the GPU build, same pose/camera: frames agree up to FP edge ties (bar in render_cpu_check.py)
+  R="$M -m kinestride.render_cpu_check $X/render-cpu ${BODY:-.work/assets/fly/body.xml}"
+  $R || { echo "FAIL render_cpu"; fail=$((fail+1)); }
+  # the gate must fail with the packed key's triangle field off by one (wrong triangle attributed per pixel)
+  tools/bin/mutant-check kinestride/render.mojo 's/var key = UInt64(depth.to_bits()) \* 4294967296 + id/var key = UInt64(depth.to_bits()) * 4294967296 + id + 1/' -- bash -c "$R" || fail=$((fail+1))
+  [ $fail -eq 0 ] || { echo "FAIL $fail render_cpu checks"; exit 1; }
+  echo "PASS all render_cpu checks"; exit 0
+fi
 if [ "$stage" = mocap ]; then  # two mocap bodies (random mocap_pos/quat per state, quats unnormalised) welded/connected to the animal
   E=kinestride/models/eq_mocap.xml
   $M -m kinestride.model check $E $X/mocap mocap 64 || { echo "FAIL mocap"; fail=$((fail+1)); }
