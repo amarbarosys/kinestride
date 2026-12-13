@@ -51,3 +51,10 @@ begin/end records (animal, +1/-1, geom1, geom2, impulse) in a host ring buffer: 
 `kinestride/check.sh clist` checks both against MuJoCo.
 
 Not in this surface yet: a window for game use.
+
+## Dependencies
+
+Mojo 1.2.0, MAX 26.7.0, MuJoCo 3.9.0 (`pyproject.toml`). The engine builds with `-I kinestride` and imports only
+`std.*`, `max.*`, `layout` and its own modules in `kinestride/`; it has no dependencies on external Mojo library
+collections and vendors no third-party Mojo modules (verified 2026-12-13). The GUI toolkit (`mojo-imkit`) is a
+separate repo and is not imported by the engine binary.
