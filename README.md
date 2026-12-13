@@ -1,13 +1,13 @@
 # Kinestride
 
-65,536 articulated bodies, each with 74 degrees of freedom, contacts and 50 actuators, step together in 84.7 ms
-on one AMD RX 7900 XTX. Kinestride is batched GPU physics in Mojo: one GPU thread per body, any MuJoCo MJCF model
+65,536 articulated bodies, each with 74 degrees of freedom, contacts and 50 actuators, step together in 117.7 ms
+(2026-12-13, fresh bench states; 84.7 ms on the earlier states file, see Benchmarks) on one AMD RX 7900 XTX. Kinestride is batched GPU physics in Mojo: one GPU thread per body, any MuJoCo MJCF model
 as input, and every stage checked against MuJoCo 3.9.0 with a planted bug that the check must catch.
 
 ## What it is
 
-- **Batched.** One GPU thread per body. A launch steps the whole crowd: 84.7 ms at 65,536 bodies
-  (`docs/releases/v0.13.0.md`).
+- **Batched.** One GPU thread per body. A launch steps the whole crowd: 117.7 ms at 65,536 bodies
+  (2026-12-13; see Benchmarks for the states-file provenance of every number).
 - **Any MJCF model.** `kinestride/model.py export` flattens a MuJoCo model into two tables (`mi.bin` int32,
   `mf.bin` float32). The sizes become compile-time constants, so each body compiles a kernel shaped for it.
   A `.blend` path loads directly through the blender-mjcf add-on (`kinestride/blend.py`, cached under `.work/`).
@@ -54,10 +54,16 @@ with `-I /path/to/kinestride/kinestride` (`import smooth`, `import render`, `imp
 
 | figure | value | source |
 |---|---|---|
-| 65,536 bodies, full step, one launch | 84.7 ms (stage 7, 2026-11-18) | `docs/VS_MUJOCO.md` |
-| 65,536 bodies, actuated fly (6 feet, 44 servos, 6 adhesion pads) | 1.29 us per body-step, 11.0x MuJoCo on six CPU workers | `docs/VS_MUJOCO.md` (2026-11-18) |
-| 16,384 bodies, same | 6.0x MuJoCo | `docs/VS_MUJOCO.md` |
-| 1,024 bodies, same | 0.65x MuJoCo (CPU wins) | `docs/VS_MUJOCO.md` |
+| 65,536 bodies, full step, one launch | 117.7 ms (stage 7, 2026-12-13) | `docs/VS_MUJOCO.md` |
+| 65,536 bodies, actuated fly (6 feet, 44 servos, 6 adhesion pads) | 1.80 us per body-step, 7.9x MuJoCo on six CPU workers | `docs/VS_MUJOCO.md` (2026-12-13) |
+| 16,384 bodies, same | 2.8x MuJoCo | `docs/VS_MUJOCO.md` |
+| 1,024 bodies, same | 0.30x MuJoCo (CPU wins) | `docs/VS_MUJOCO.md` |
+
+Bench numbers depend on the bench states file: `bench.sh` reuses existing states, and `model.standing`
+rollouts change with the MuJoCo version. The 2026-11-18 run on the previously generated states file measured
+84.7 ms at 65,536 (11.0x); the 2026-12-13 run generated fresh states (MuJoCo 3.9.0, seed 0). Same engine
+source measures 119 ms on the fresh states from binaries built before the CLIST and host-copy commits
+(`docs/ENGINE_OPT.md`, 2026-12-13 round).
 
 The optimisation history, with the byte budget and the rejected steps, is in `docs/ENGINE_OPT.md`.
 

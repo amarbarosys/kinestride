@@ -197,7 +197,7 @@ instructions. Kernel today: 128 VGPRs, 0 scratch. The sorted-input gain (-9.3 %)
 **Debug + optimisation round (2026-12-13, stage 7 fly, WAVE=0, today's bench states).** The 79.4 ms (2026-10-26) vs
 117-119 ms gap is not a regression: MuJoCo 3.9.0 was installed 2026-10-29, after the prereg run, so `standing()`
 rollout states changed (Newton mean iterations 3.98 -> 1.73, max 12; evals 10.23 -> 4.30). Bisect binaries at
-pre-CLIST (`5234636^`) and pre-`8ffaa5e` both measure 119 ms on today's states; device kernel time = wall (rocprof:
+pre-CLIST and pre-host-copy-fix both measure 119 ms on today's states; device kernel time = wall (rocprof:
 119.4 ms/call, 128 VGPR, 0 scratch, 0 LDS, block 64). Phase split at 65,536 (ms): kinematics..constraints 17.2,
 Newton start + first Hessian 16.2, first gradient 1.5, Newton loop 57.9, noslip 21.9 (setup ~15.2 once, sweeps
 1.3 each; mi-copy nit=0/1/5), Euler 4.5. Iteration caps (nit=0): iter1 17.3, iter2 +10.0, iter3 +8.5, iters 4-12

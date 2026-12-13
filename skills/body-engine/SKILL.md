@@ -74,6 +74,11 @@ Euler, then collision, constraint, solver, then actuators.
 - **Timing.** Warm the card for at least 1 s before each variant, time at least 100 launches, and report per-launch
   time and body-steps per second with the body count. Time batched runs batched (1k / 16k / 65k), never one body
   from a Python loop. Compare to MuJoCo CPU as steps per second to steps per second at the same dt.
+- **Bench states are an input.** `bench.sh` reuses an existing states file; `model.standing` rollouts change with
+  the MuJoCo version (and the model meshes), so bench numbers from different states files are not comparable.
+  Record the states provenance (MuJoCo version, seed, date generated) next to every published number, and
+  regenerate states deliberately when the MuJoCo version changes. A changed bench time after a MuJoCo upgrade
+  is states drift until a same-states bisect proves otherwise.
 - **Correctness before speed.** A speed number from a build that has not passed `check.sh` is not reported.
 
 ## GPU and gates
@@ -100,6 +105,9 @@ Euler, then collision, constraint, solver, then actuators.
   error does not move, the solver is converged.
 - **Active-set flips.** A constraint row sitting within the tolerance of its switch can land on either side in float32.
   Diagnose one bad state with per-state errors and the nearest-switch row before touching the solver.
+- **Ambiguous-contact filter is plane-only.** `model.check`'s ambiguous-pair count covers plane pairs only, never
+  heightfield pairs; a zero count proves nothing for HFEXACT gates. For a heightfield ncon mismatch, dump the
+  differing pair's contact dist vs margin directly.
 - **Merged bodies** (`model.combine`): one floating origin per model. A second body far from the first raises the
   float32 input floor; per-root origins fix it.
 

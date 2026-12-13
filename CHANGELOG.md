@@ -2,6 +2,8 @@
 
 Full notes in `docs/releases/`. Newest first. Format: private note `TEMPLATE`.
 
+- Unreleased (2026-12-13): cone_hfield green (was red since 2026-10-12); bench speed re-measured on fresh states (117.7 ms at 65,536, 7.9x MuJoCo CPU; the 84.7 ms / 11x figure was the previous states file); debug + optimisation round documented in `docs/ENGINE_OPT.md`
+
 - [v0.14.0](docs/releases/v0.14.0.md) (2026-11-18): first public release: runs from a fresh clone without private tooling, speed vs MuJoCo re-measured, Godot GDExtension, direct .blend loading
 - [v0.13.0](docs/releases/v0.13.0.md) (2026-10-26): npc-mind brains drive spider bodies in its world (check.sh npclive); 184 MB per world
 - [v0.12.1](docs/releases/v0.12.1.md) (2026-10-26): muscle GPU builds no longer overrun host memory; a 65,536-body run needs 1.99 GB host RAM instead of 9.27 GB
